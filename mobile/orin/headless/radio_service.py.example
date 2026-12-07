@@ -1,0 +1,230 @@
+"""Coordinate the field unit's Panda radio and supervise its passive detector."""
+
+if __name__ == "__main__":
+    raise SystemExit("Archive template only: review and configure a separate staging copy before removing this guard.")
+
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+
+RADIO = "CONFIGURE_RADIO"
+ETHERNET = "CONFIGURE_ETHERNET"
+USB_ID = ("0e8d", "7610")
+HOTSPOT = "CONFIGURE_HOTSPOT_PROFILE"
+HOTSPOT_SERVICE = "alpr-hotspot.service"
+HOTSPOT_TIMER = "alpr-hotspot.timer"
+LOCK = Path("/run/lock/c5-orin-remoteid.lock")
+LEASE = Path("/run/c5-orin-remoteid/panda.json")
+DETECTOR = Path(__file__).resolve().with_name("detector.py")
+IW = "/usr/sbin/iw"
+IP = "/usr/sbin/ip"
+NMCLI = "/usr/bin/nmcli"
+SYSTEMCTL = "/usr/bin/systemctl"
+COMMAND_ERRORS = (OSError, subprocess.SubprocessError)
+
+
+def command(*args, timeout=5, check=True):
+    result = subprocess.run(args, check=check, timeout=timeout, capture_output=True, text=True)
+    if result.returncode and not check:
+        print(f"{Path(args[0]).name} returned status {result.returncode}.", flush=True)
+    return result.stdout.strip()
+
+
+def panda_present():
+    try:
+        device = (Path("/sys/class/net") / RADIO / "device").resolve(strict=True)
+        for parent in device.parents:
+            if (parent / "idVendor").is_file():
+                return tuple((parent / key).read_text().strip() for key in ("idVendor", "idProduct")) == USB_ID
+    except OSError:
+        pass
+    return False
+
+
+def wired_ready():
+    """Check the wired link and kernel route without sending a probe packet."""
+    try:
+        if (Path("/sys/class/net") / ETHERNET / "carrier").read_text().strip() != "1":
+            return False
+        route = command(IP, "-4", "-o", "route", "get", "1.1.1.1", timeout=2)
+        return re.search(rf"\bdev {re.escape(ETHERNET)}\b", route) is not None
+    except COMMAND_ERRORS:
+        return False
+
+
+def radio_mode():
+    details = command(IW, "dev", RADIO, "info")
+    match = re.search(r"^\s*type (\S+)", details, re.MULTILINE)
+    return match[1] if match else None
+
+
+def active_connection():
+    return command(NMCLI, "-g", "GENERAL.CONNECTION", "device", "show", RADIO)
+
+
+def active_profile():
+    rows = command(NMCLI, "-t", "-f", "UUID,DEVICE", "connection", "show", "--active")
+    for row in rows.splitlines():
+        candidate, _, device = row.partition(":")
+        if device == RADIO and re.fullmatch(r"[0-9a-f-]{36}", candidate):
+            return candidate
+    return None
+
+
+def unit_state(unit):
+    return command(SYSTEMCTL, "show", "--property=ActiveState", "--value", unit)
+
+
+@contextmanager
+def radio_lock(*, wait=False):
+    descriptor = os.open(LOCK, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor) as lock:
+        fcntl.flock(lock.fileno(), fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def available():
+    if LEASE.exists() or not wired_ready() or not panda_present():
+        return False
+    return radio_mode() in {"AP", "managed"} and active_connection() in {"", "--", HOTSPOT}
+
+
+def ready():
+    try:
+        with radio_lock():
+            return available()
+    except COMMAND_ERRORS:
+        return False
+
+
+def save_lease(state):
+    pending = LEASE.with_suffix(".new")
+    pending.write_text(json.dumps(state) + "\n")
+    pending.replace(LEASE)
+
+
+def claim():
+    with radio_lock():
+        if not available():
+            raise RuntimeError("Panda or wired uplink is unavailable.")
+        # The lease prevents the ALPR hotspot timer from starting new maintenance runs.
+        save_lease({"changed": False})
+        deadline = time.monotonic() + 48
+        while unit_state(HOTSPOT_SERVICE) in {"active", "activating", "deactivating", "reloading"}:
+            if time.monotonic() >= deadline:
+                raise RuntimeError("The current ALPR hotspot maintenance run did not finish.")
+            time.sleep(0.3)
+        connection = active_connection()
+        if not wired_ready() or not panda_present() or connection not in {"", "--", HOTSPOT}:
+            raise RuntimeError("Panda or wired uplink changed during preparation.")
+        profile = active_profile() if connection == HOTSPOT else None
+        resume_hotspot = connection == HOTSPOT or unit_state(HOTSPOT_TIMER) in {"active", "activating"}
+        # Mark the interface before the first mutation so systemd can recover any partial setup.
+        save_lease({"changed": True, "profile": profile, "resume_hotspot": resume_hotspot})
+        command(NMCLI, "device", "set", RADIO, "managed", "no", timeout=8)
+        command(IP, "link", "set", RADIO, "down")
+        command(IW, "dev", RADIO, "set", "type", "monitor")
+        command(IP, "link", "set", RADIO, "up")
+        if radio_mode() != "monitor":
+            raise RuntimeError("Panda did not enter monitor mode.")
+        print("Panda monitor mode ready on the wired uplink.", flush=True)
+
+
+def restore_radio(profile):
+    steps = (
+        (IP, "link", "set", RADIO, "down"),
+        (IW, "dev", RADIO, "set", "type", "managed"),
+        (IP, "link", "set", RADIO, "up"),
+        (NMCLI, "device", "set", RADIO, "managed", "yes"),
+    )
+    for step in steps:
+        try:
+            command(*step, check=False)
+        except COMMAND_ERRORS:
+            print(f"{Path(step[0]).name} timed out or failed during Panda recovery.", flush=True)
+    if profile and re.fullmatch(r"[0-9a-f-]{36}", profile):
+        command(NMCLI, "--wait", "15", "connection", "up", "uuid", profile,
+                "ifname", RADIO, timeout=18, check=False)
+
+
+def release():
+    if not LEASE.is_file():
+        return
+    with radio_lock(wait=True):
+        try:
+            state = json.loads(LEASE.read_text())
+        except (OSError, ValueError):
+            state = {"changed": True, "resume_hotspot": True}
+        recover_hotspot = state.get("resume_hotspot", False)
+        try:
+            if state.get("changed") and panda_present():
+                restore_radio(state.get("profile"))
+        finally:
+            LEASE.unlink(missing_ok=True)
+            if recover_hotspot:
+                command(SYSTEMCTL, "--no-block", "start", HOTSPOT_SERVICE, check=False)
+
+
+def run(credentials):
+    if not wired_ready():
+        return 0
+    exit_requested = threading.Event()
+    for code in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(code, lambda *_: exit_requested.set())
+    receiver = subprocess.Popen([
+        sys.executable, "-E", "-s", "-B", "-u", str(DETECTOR), "live", "--interface", RADIO,
+        "--tcpdump", "/usr/bin/tcpdump", "--awareness-config", credentials,
+    ])
+    try:
+        print("Remote ID receiver started with Odyssey publishing enabled.", flush=True)
+        while not exit_requested.wait(3):
+            status = receiver.poll()
+            if status is not None:
+                print(f"Remote ID receiver exited with status {status}.", flush=True)
+                return status if status > 0 else 1
+            if not wired_ready():
+                print("Wired uplink lost. Releasing the Panda.", flush=True)
+                break
+        return 0
+    finally:
+        if receiver.poll() is None:
+            receiver.terminate()
+            try:
+                receiver.wait(timeout=17)
+            except subprocess.TimeoutExpired:
+                receiver.kill()
+                receiver.wait(timeout=3)
+
+
+def main(arguments):
+    if arguments == ["ready"]:
+        return 0 if ready() else 1
+    if arguments == ["claim"]:
+        claim()
+    elif arguments == ["release"]:
+        release()
+    elif arguments == ["run"]:
+        directory = os.environ.get("CREDENTIALS_DIRECTORY")
+        if not directory:
+            raise RuntimeError("Systemd did not provide the Odyssey credential directory.")
+        return run(str(Path(directory) / "awareness.json"))
+    else:
+        raise ValueError("Expected ready, claim, release, or run.")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except (OSError, subprocess.SubprocessError, RuntimeError, ValueError) as error:
+        print(str(error), file=sys.stderr, flush=True)
+        sys.exit(1)

@@ -1,0 +1,376 @@
+"""Run the Panda radio bench or a controlled C5 Awareness map test over SSH."""
+
+if __name__ == "__main__":
+    raise SystemExit("Archive template only: review and configure a separate staging copy before removing this guard.")
+
+import argparse
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import statistics
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.request import urlopen
+
+from c5_transport import read_awareness_config
+
+ROOT = Path(__file__).resolve().parent
+RESULTS = ROOT / "bench-results"
+REPORT = RESULTS / "latest.json"
+BOOT_LOCK = Path("/run/lock/c5-orin-remoteid.lock")
+BOOT_LEASE = Path("/run/c5-orin-remoteid/panda.json")
+RADIO = "CONFIGURE_RADIO"
+ETHERNET = "CONFIGURE_ETHERNET"
+HOTSPOT = "CONFIGURE_HOTSPOT_PROFILE"
+HOTSPOT_TIMER = "alpr-hotspot.timer"
+HOTSPOT_SERVICE = "alpr-hotspot.service"
+SOURCES = {"CONFIGURE_CAMERA_A", "CONFIGURE_CAMERA_B"}
+SIGNALS = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+
+
+def output(*args):
+    return subprocess.check_output(args, text=True, timeout=5).strip()
+
+
+def root(*args, timeout=8, check=True):
+    return subprocess.run(["sudo", "-n", "--", *args], check=check, timeout=timeout)
+
+
+def current_mode():
+    for line in output("iw", "dev", RADIO, "info").splitlines():
+        if line.strip().startswith("type "):
+            return line.split()[1]
+    return None
+
+
+def profile_uuid():
+    for line in output("nmcli", "-t", "-f", "UUID,DEVICE", "connection", "show", "--active").splitlines():
+        candidate, _, device = line.partition(":")
+        if device == RADIO:
+            return candidate
+    return None
+
+
+def systemd_state(unit):
+    return output("systemctl", "show", "--property=ActiveState", "--value", unit)
+
+
+def wait_until(condition, seconds):
+    deadline = time.monotonic() + seconds
+    while not condition():
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.35)
+    return True
+
+
+def hotspot_active(uuid):
+    try:
+        state = output("nmcli", "-g", "GENERAL.STATE", "device", "show", RADIO)
+        return state.partition(" ")[0] == "100" and current_mode() == "AP" and profile_uuid() == uuid
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def read_alpr(required=True):
+    try:
+        with urlopen("http://127.0.0.1:8000/api/status", timeout=4) as response:
+            data = json.load(response)
+        if data.get("alpr_process_alive") is not True:
+            raise RuntimeError("The ALPR process is unavailable.")
+        counters = {
+            entry["source"]: entry["last_frame_number"]
+            for entry in data.get("source_health", [])
+            if entry.get("source") in SOURCES and type(entry.get("last_frame_number")) is int
+        }
+        if required and SOURCES != counters.keys():
+            raise RuntimeError("Both ArduCam counters are required for the ALPR performance benchmark.")
+        return counters
+    except (OSError, ValueError, AttributeError, TypeError, RuntimeError):
+        if required:
+            raise
+        return {}
+
+
+def preflight(require_alpr=True):
+    if BOOT_LEASE.exists():
+        raise RuntimeError("The boot service owns the Panda. Stop its timer and service before running a manual bench.")
+    device = (Path("/sys/class/net") / RADIO / "device").resolve(strict=True)
+    usb = next((parent for parent in device.parents if (parent / "idVendor").is_file()), None)
+    if not usb or tuple((usb / name).read_text().strip() for name in ("idVendor", "idProduct")) != ("0e8d", "7610"):
+        raise RuntimeError("The expected Panda USB receiver is absent.")
+    if current_mode() != "AP" or output("nmcli", "-g", "GENERAL.CONNECTION", "device", "show", RADIO) != HOTSPOT:
+        raise RuntimeError("The expected ALPR hotspot must be active before starting.")
+    uuid = profile_uuid()
+    if not uuid or not re.fullmatch(r"[0-9a-f-]{36}", uuid):
+        raise RuntimeError("Could not identify the active hotspot profile.")
+    if not re.search(r"\bdev " + re.escape(ETHERNET) + r"\b", output("ip", "-4", "route", "get", "1.1.1.1")):
+        raise RuntimeError("The current default IPv4 route must use the wired Orin interface.")
+    peer = os.environ.get("SSH_CONNECTION", "").split()
+    if peer and re.search(r"\bdev " + re.escape(RADIO) + r"\b", output("ip", "route", "get", peer[0])):
+        raise RuntimeError("Reconnect your SSH session over Ethernet or Tailscale before pausing the hotspot.")
+    located = shutil.which("tcpdump")
+    if not located or str(Path(located).resolve()) not in {"/usr/bin/tcpdump", "/usr/sbin/tcpdump"}:
+        raise RuntimeError("The system tcpdump package is required.")
+    if require_alpr:
+        read_alpr()
+    return uuid, located
+
+
+def stop_child(process):
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=8)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait(timeout=3)
+
+
+def perf_samples(lines):
+    cpu, ram, temps = [], [], []
+    for line in lines:
+        if " CPU [" in line:
+            values = [int(value) for value in re.findall(r"(\d+)%@", line.split(" CPU [", 1)[1].split("]", 1)[0])]
+            if values:
+                cpu.append(statistics.mean(values))
+        if match := re.search(r"\bRAM (\d+)/", line):
+            ram.append(int(match[1]))
+        if match := re.search(r"\bcpu@([0-9.]+)C", line):
+            temps.append(float(match[1]))
+    return {
+        "tegrastats_samples": len(cpu),
+        "mean_core_utilization_pct": round(statistics.mean(cpu), 1) if cpu else None,
+        "peak_ram_mb": max(ram, default=None),
+        "peak_cpu_celsius": max(temps, default=None),
+    }
+
+
+def wait_for_capture(process, seconds, refresh_sudo):
+    timeout = seconds + 18
+    if not refresh_sudo:
+        return process.wait(timeout=timeout)
+    deadline = time.monotonic() + timeout
+    while True:
+        remaining = deadline - time.monotonic()
+        try:
+            return process.wait(timeout=max(0, min(remaining, 25)))
+        except subprocess.TimeoutExpired:
+            if time.monotonic() >= deadline:
+                raise
+            root("true")
+
+
+def measure(seconds, tcpdump=None, awareness_config=None, *, require_alpr=True):
+    with (
+        tempfile.TemporaryFile(mode="w+t") as stats,
+        tempfile.TemporaryFile(mode="w+t") as capture,
+        tempfile.TemporaryFile(mode="w+t") as diagnostics,
+    ):
+        tegra = subprocess.Popen(["tegrastats", "--interval", "1000"], stdout=stats)
+        detector = None
+        try:
+            start = time.monotonic()
+            before = read_alpr(required=require_alpr)
+            if tcpdump:
+                command = [
+                    "nice", "-n", "10", sys.executable, str(ROOT / "detector.py"), "live",
+                    "--interface", RADIO, "--tcpdump", tcpdump, "--sudo", "--duration", str(seconds),
+                ]
+                if awareness_config:
+                    command.extend(["--awareness-config", str(awareness_config)])
+                detector = subprocess.Popen(command, stdout=capture, stderr=diagnostics)
+                returncode = wait_for_capture(detector, seconds, refresh_sudo=awareness_config is not None)
+            else:
+                time.sleep(seconds)
+                returncode = None
+            after = read_alpr(required=require_alpr)
+            elapsed = time.monotonic() - start
+        finally:
+            if detector:
+                stop_child(detector)
+            stop_child(tegra)
+        stats.seek(0)
+        metrics = {
+            "duration_seconds": round(elapsed, 2),
+            "fps": {name: round((after[name] - before[name]) / elapsed, 2) for name in sorted(before.keys() & after.keys())},
+            **perf_samples(stats),
+        }
+        if tcpdump:
+            capture.seek(0)
+            last_line = next((line for line in reversed(capture.read().splitlines()) if line.startswith("{")), "")
+            metrics["detector_exit"] = returncode
+            metrics["capture"] = json.loads(last_line) if last_line else None
+            if returncode:
+                diagnostics.seek(0)
+                messages = [line.strip()[:240] for line in diagnostics if line.strip()]
+                metrics["capture_diagnostics"] = messages[-12:]
+        return metrics
+
+
+def restore(uuid):
+    if hotspot_active(uuid):
+        return True
+    recovery = [
+        ("ip", "link", "set", RADIO, "down"),
+        ("iw", "dev", RADIO, "set", "type", "managed"),
+        ("ip", "link", "set", RADIO, "up"),
+        ("nmcli", "device", "set", RADIO, "managed", "yes"),
+    ]
+    for command in recovery:
+        try:
+            root(*command, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    if not wait_until(lambda: hotspot_active(uuid), 3):
+        root("nmcli", "--wait", "25", "connection", "up", "uuid", uuid, "ifname", RADIO, timeout=30, check=False)
+    return wait_until(lambda: hotspot_active(uuid), 10)
+
+
+def save(report, phase, destination):
+    report["phase"] = phase
+    report["updated_at"] = int(time.time())
+    temporary = destination.with_suffix(".tmp")
+    temporary.write_text(json.dumps(report, indent=2) + "\n")
+    temporary.replace(destination)
+    print(phase, flush=True)
+
+
+def interrupted(signum, _):
+    raise InterruptedError(f"Bench interrupted by signal {signum}.")
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument(
+        "--awareness-test", action="store_true",
+        help="Publish live Remote ID to C5 Team Awareness during a four-minute radio test.",
+    )
+    options = parser.parse_args(argv)
+    require_alpr = not options.awareness_test
+    if os.geteuid() == 0:
+        raise RuntimeError("Start the bench as your regular Orin user in an interactive SSH terminal.")
+    os.umask(0o077)
+    RESULTS.mkdir(exist_ok=True)
+    lock_path = BOOT_LOCK if BOOT_LOCK.exists() else RESULTS / "bench.lock"
+    with lock_path.open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        preflight(require_alpr)
+        awareness_config = None
+        destination = REPORT
+        duration = 60
+        if options.awareness_test:
+            awareness_config = ROOT / "private" / "c5-awareness.json"
+            config = read_awareness_config(awareness_config)
+            if (config.host, config.port) != ("location.example.invalid", 443):
+                raise ValueError("The sensor settings must use the C5 location service.")
+            destination = RESULTS / "awareness-test.json"
+            duration = 240
+        if not sys.stdin.isatty():
+            raise RuntimeError("An interactive SSH terminal is required for administrator approval.")
+        subprocess.run(["sudo", "-v"], check=True)
+        for number in SIGNALS:
+            signal.signal(number, interrupted)
+        report = {
+            "version": 2, "started_at": int(time.time()), "hotspot": HOTSPOT,
+            "hotspot_restored": None, "timer_restored": None,
+        }
+        if awareness_config:
+            report["mode"] = "awareness-test"
+            report["sample_seconds"] = duration
+        changed = False
+        resume_timer = False
+        try:
+            save(report, "baseline", destination)
+            report["baseline"] = measure(20, require_alpr=require_alpr)
+            if require_alpr and any(rate <= 0 for rate in report["baseline"]["fps"].values()):
+                raise RuntimeError("Both ALPR frame counters must advance in the baseline.")
+            root("true")
+            save(report, "pausing_hotspot_maintenance", destination)
+            initial_state = systemd_state(HOTSPOT_TIMER)
+            if initial_state not in {"active", "inactive"}:
+                raise RuntimeError("Hotspot maintenance timer is not in a stable state.")
+            resume_timer = initial_state == "active"
+            if resume_timer:
+                root("systemctl", "stop", HOTSPOT_TIMER)
+            if not wait_until(lambda: systemd_state(HOTSPOT_SERVICE) in {"inactive", "failed"}, 48):
+                raise RuntimeError("An active hotspot maintenance job did not finish.")
+            if systemd_state(HOTSPOT_TIMER) != "inactive":
+                raise RuntimeError("Hotspot maintenance must be paused during monitor mode.")
+            report["maintenance_paused"] = True
+            uuid, tcpdump = preflight(require_alpr)
+            save(report, "preparing_monitor", destination)
+            # Set this before the first mutation so any partial transition is restored.
+            changed = True
+            root("nmcli", "device", "set", RADIO, "managed", "no")
+            root("ip", "link", "set", RADIO, "down")
+            root("iw", "dev", RADIO, "set", "type", "monitor")
+            root("ip", "link", "set", RADIO, "up")
+            save(report, "monitoring", destination)
+            report["monitor"] = measure(duration, tcpdump, awareness_config, require_alpr=require_alpr)
+        except Exception as error:
+            report["error"] = str(error)
+        finally:
+            for number in SIGNALS:
+                signal.signal(number, signal.SIG_IGN)
+            if changed:
+                try:
+                    save(report, "restoring_hotspot", destination)
+                except OSError as error:
+                    report["report_error"] = str(error)
+                finally:
+                    try:
+                        report["hotspot_restored"] = restore(uuid)
+                    except Exception as error:
+                        report["hotspot_restored"] = False
+                        report["restore_error"] = str(error)
+            try:
+                if resume_timer:
+                    root("systemctl", "start", HOTSPOT_TIMER)
+                    report["timer_restored"] = wait_until(lambda: systemd_state(HOTSPOT_TIMER) == "active", 4)
+                elif report.get("maintenance_paused"):
+                    report["timer_restored"] = systemd_state(HOTSPOT_TIMER) == "inactive"
+            except Exception as error:
+                report["timer_restored"] = False
+                report["timer_restore_error"] = str(error)
+        if report["hotspot_restored"]:
+            save(report, "recovery_sample", destination)
+            try:
+                report["after"] = measure(12, require_alpr=require_alpr)
+            except Exception as error:
+                report["recovery_error"] = str(error)
+        run = report.get("monitor") or {}
+        capture = run.get("capture") or {}
+        report["ok"] = bool(
+            report["hotspot_restored"] and report["timer_restored"]
+            and "error" not in report and "recovery_error" not in report
+            and run.get("detector_exit") == 0 and capture.get("frames", 0) > 0
+            and (capture.get("tunes", 0) > 1 or capture.get("decoded", 0) > 0)
+            and (not require_alpr or all(rate > 0 for rate in run.get("fps", {}).values()))
+        )
+        if awareness_config:
+            if run.get("detector_exit") != 0:
+                report["awareness_result"] = "Live capture did not complete."
+            elif capture.get("published_snapshots", 0) == 0:
+                report["awareness_result"] = "No position snapshot was accepted by Odyssey."
+            elif capture.get("publish_errors", 0):
+                report["awareness_result"] = "Odyssey accepted position snapshots, with some publish errors."
+            else:
+                report["awareness_result"] = "Odyssey accepted live position snapshots."
+            report["ok"] = report["ok"] and capture.get("published_snapshots", 0) > 0 and capture.get("publish_errors") == 0
+        save(report, "complete" if report["ok"] else "needs_attention", destination)
+        print(json.dumps(report, indent=2), flush=True)
+        return 0 if report["ok"] else 1
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as error:
+        sys.exit(str(error))

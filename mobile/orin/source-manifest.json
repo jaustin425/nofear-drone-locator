@@ -1,0 +1,201 @@
+{
+  "schema_version": 1,
+  "snapshot_date": "2026-12-07",
+  "base_repository": "jaustin425/nofear-drone-locator",
+  "base_commit": "4f36ab4b44e776f2b5666223f79594d1f37fcadc",
+  "scope": "Source-only Orin mobile receiver archive. No private backup, captures, runtime history, credentials, binaries or production deployment.",
+  "source_files": [
+    {
+      "source": "development/detector.py",
+      "source_sha256": "c58ee850f50ee4bc8dd89e66acd7c47473627bc74be6b0a24f48c20da6f530a0",
+      "archive": "detector.py",
+      "archive_sha256": "c58ee850f50ee4bc8dd89e66acd7c47473627bc74be6b0a24f48c20da6f530a0",
+      "content_unchanged": true,
+      "transformations": []
+    },
+    {
+      "source": "development/c5_transport.py",
+      "source_sha256": "bd645a7604773c95546e53d3f3ec60a003af9f81dea875212b03d6a633f8063e",
+      "archive": "c5_transport.py",
+      "archive_sha256": "bd645a7604773c95546e53d3f3ec60a003af9f81dea875212b03d6a633f8063e",
+      "content_unchanged": true,
+      "transformations": []
+    },
+    {
+      "source": "development/test_detector.py",
+      "source_sha256": "bc836e6717219a262f174f2ac791ea1c1f6947b8fefc91f44517b57c6685f985",
+      "archive": "test_detector.py",
+      "archive_sha256": "bc836e6717219a262f174f2ac791ea1c1f6947b8fefc91f44517b57c6685f985",
+      "content_unchanged": true,
+      "transformations": []
+    },
+    {
+      "source": "development/headless/detector.py",
+      "source_sha256": "c58ee850f50ee4bc8dd89e66acd7c47473627bc74be6b0a24f48c20da6f530a0",
+      "archive": "headless/detector.py",
+      "archive_sha256": "c58ee850f50ee4bc8dd89e66acd7c47473627bc74be6b0a24f48c20da6f530a0",
+      "content_unchanged": true,
+      "transformations": []
+    },
+    {
+      "source": "development/headless/c5_transport.py",
+      "source_sha256": "bd645a7604773c95546e53d3f3ec60a003af9f81dea875212b03d6a633f8063e",
+      "archive": "headless/c5_transport.py",
+      "archive_sha256": "bd645a7604773c95546e53d3f3ec60a003af9f81dea875212b03d6a633f8063e",
+      "content_unchanged": true,
+      "transformations": []
+    },
+    {
+      "source": "development/headless/radio_service.py",
+      "source_sha256": "985a5aafcfe759869ec9d77dfd4775b19eaf4faecb70debc68d1379f7e06b897",
+      "archive": "headless/radio_service.py.example",
+      "archive_sha256": "9f1d5360afad096eccd300e1ae6a1168fe3e922e1500b659eba643d6b93917c9",
+      "content_unchanged": false,
+      "transformations": [
+        "Replaced deployment radio interface, wired interface and NetworkManager hotspot profile with explicit placeholders.",
+        "Archived under .example filename to require deliberate configuration/review before use.",
+        "Added explicit command-line refusal before imports; deliberate reuse requires reviewing and removing the guard in a configured staging copy."
+      ]
+    },
+    {
+      "source": "development/headless/install_service.py",
+      "source_sha256": "fa13c07e766ef374c511aab40e6f295acd942f05b7b9694e5104d942485385ee",
+      "archive": "headless/install_service.py.example",
+      "archive_sha256": "6e62e10acf035e6c10411ccc815c0f2b0612f51933df778b070796dd75505f2f",
+      "content_unchanged": false,
+      "transformations": [
+        "Replaced deployment HTTPS host allowlist with reserved example.invalid placeholder.",
+        "Archived under .example filename to require deliberate configuration/review before use.",
+        "Added explicit command-line refusal before imports; deliberate reuse requires reviewing and removing the guard in a configured staging copy."
+      ]
+    },
+    {
+      "source": "development/headless/test_radio_service.py",
+      "source_sha256": "ffd271d6ea881d570a5f400d2dea95a5d6126f914b6a8803599f2c6c03944e60",
+      "archive": "headless/test_radio_service.py",
+      "archive_sha256": "ffd271d6ea881d570a5f400d2dea95a5d6126f914b6a8803599f2c6c03944e60",
+      "content_unchanged": true,
+      "transformations": []
+    },
+    {
+      "source": "development/headless/c5-orin-remoteid.service",
+      "source_sha256": "a41ac84dadd94f00bdf6b73297239c2ec67a6a56177d0abe3f4735667281c365",
+      "archive": "headless/c5-orin-remoteid.service.example",
+      "archive_sha256": "a41ac84dadd94f00bdf6b73297239c2ec67a6a56177d0abe3f4735667281c365",
+      "content_unchanged": true,
+      "transformations": [
+        "Archived under .example filename to require deliberate configuration/review before use."
+      ]
+    },
+    {
+      "source": "development/headless/c5-orin-remoteid.timer",
+      "source_sha256": "a9b42cba8150a89b37479e9acc9b8aaed8b92b157de9cea1b91522b0125ab1d6",
+      "archive": "headless/c5-orin-remoteid.timer.example",
+      "archive_sha256": "a9b42cba8150a89b37479e9acc9b8aaed8b92b157de9cea1b91522b0125ab1d6",
+      "content_unchanged": true,
+      "transformations": [
+        "Archived under .example filename to require deliberate configuration/review before use."
+      ]
+    },
+    {
+      "source": "development/headless/alpr-hotspot-radio.conf",
+      "source_sha256": "98ceddf0520c3be3d4c24bb83cec8eb6b80d16435c76ecb707fdea84d166abfd",
+      "archive": "headless/alpr-hotspot-radio.conf.example",
+      "archive_sha256": "98ceddf0520c3be3d4c24bb83cec8eb6b80d16435c76ecb707fdea84d166abfd",
+      "content_unchanged": true,
+      "transformations": [
+        "Archived under .example filename to require deliberate configuration/review before use."
+      ]
+    },
+    {
+      "source": "development/headless/runtime.conf",
+      "source_sha256": "07f706be93811cdac045dea5a2964a3af47d4dfca076cad564a691b1219df032",
+      "archive": "headless/runtime.conf.example",
+      "archive_sha256": "67fd0b957f5d9a78833e7a2d2ecbd887f536f6f9773de6fef183fabdbd9369a6",
+      "content_unchanged": false,
+      "transformations": [
+        "Replaced deployment operator group with explicit placeholder.",
+        "Archived under .example filename to require deliberate configuration/review before use."
+      ]
+    },
+    {
+      "source": "development/bench_panda.py",
+      "source_sha256": "5feac75266e0331e5cd5fbe32db9c580d11366887cbb55872282fa5c0faaf5e3",
+      "archive": "bench_panda.py.example",
+      "archive_sha256": "36280fc30f726bb905560706ce320ed7312aecf06234f8118aa9478b6bf42edb",
+      "content_unchanged": false,
+      "transformations": [
+        "Replaced deployment radio, wired interface, hotspot profile and ALPR camera labels with explicit placeholders.",
+        "Replaced deployment HTTPS host allowlist with reserved example.invalid placeholder.",
+        "Preserved original benchmark behavior as a reference-only .example template; not run during archival validation.",
+        "Added explicit command-line refusal before imports; deliberate reuse requires reviewing and removing the guard in a configured staging copy."
+      ]
+    },
+    {
+      "source": "development/README.md",
+      "source_sha256": "5bf90306081c2fb10ddedfba23fa0a8437867bc204cdd1701156d17e93f06182",
+      "archive": "README.md",
+      "archive_sha256": "06a78b2c5f2c2654254d4c50835b6231ba78cd525b2a7e0b3d4ffcbe2384554d",
+      "content_unchanged": false,
+      "transformations": [
+        "Rewritten as archive documentation; omitted device-specific identifiers, active deployment commands and production configuration.",
+        "Preserved decoder behavior and offline checks; added archive scope, exclusions, validation limits and recovery links."
+      ]
+    },
+    {
+      "source": "development/headless/README.md",
+      "source_sha256": "4641e4ca2ae94559ad2d49f9ad9f0ee6dddec3199560c7a9010a73cc50cb00ba",
+      "archive": "headless/README.md",
+      "archive_sha256": "cb3a8daf806baa10a5048ea6485f97d3c9e0cb378cb761e2fa229278847afbed",
+      "content_unchanged": false,
+      "transformations": [
+        "Rewritten as template documentation; omitted original deployment instructions and device-specific configuration.",
+        "Preserved lifecycle intent and documented configuration requirements and offline Linux tests."
+      ]
+    }
+  ],
+  "installed_source_equivalence": [
+    {
+      "source": "installed/usr/local/lib/c5-orin-remoteid/detector.py",
+      "source_sha256": "c58ee850f50ee4bc8dd89e66acd7c47473627bc74be6b0a24f48c20da6f530a0",
+      "identical_to": "development/headless/detector.py"
+    },
+    {
+      "source": "installed/usr/local/lib/c5-orin-remoteid/c5_transport.py",
+      "source_sha256": "bd645a7604773c95546e53d3f3ec60a003af9f81dea875212b03d6a633f8063e",
+      "identical_to": "development/headless/c5_transport.py"
+    },
+    {
+      "source": "installed/usr/local/lib/c5-orin-remoteid/radio_service.py",
+      "source_sha256": "985a5aafcfe759869ec9d77dfd4775b19eaf4faecb70debc68d1379f7e06b897",
+      "identical_to": "development/headless/radio_service.py"
+    },
+    {
+      "source": "installed/etc/systemd/system/c5-orin-remoteid.service",
+      "source_sha256": "a41ac84dadd94f00bdf6b73297239c2ec67a6a56177d0abe3f4735667281c365",
+      "identical_to": "development/headless/c5-orin-remoteid.service"
+    },
+    {
+      "source": "installed/etc/systemd/system/c5-orin-remoteid.timer",
+      "source_sha256": "a9b42cba8150a89b37479e9acc9b8aaed8b92b157de9cea1b91522b0125ab1d6",
+      "identical_to": "development/headless/c5-orin-remoteid.timer"
+    },
+    {
+      "source": "installed/etc/systemd/system/alpr-hotspot.service.d/c5-panda-owner.conf",
+      "source_sha256": "98ceddf0520c3be3d4c24bb83cec8eb6b80d16435c76ecb707fdea84d166abfd",
+      "identical_to": "development/headless/alpr-hotspot-radio.conf"
+    },
+    {
+      "source": "installed/etc/tmpfiles.d/c5-orin-remoteid.conf",
+      "source_sha256": "07f706be93811cdac045dea5a2964a3af47d4dfca076cad564a691b1219df032",
+      "identical_to": "development/headless/runtime.conf"
+    }
+  ],
+  "omitted_source_snapshot_files": [
+    {
+      "source": "development/headless/sha256.json",
+      "source_sha256": "33c3eca740de9ca9f23a14569251e0b6fafcf84b6e67206e865dab80f546aa1c",
+      "reason": "Historical installer checksum manifest cannot validate the sanitized templates. Preserved only in the private backup; generate a new manifest after deliberate reconfiguration."
+    }
+  ]
+}

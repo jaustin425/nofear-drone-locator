@@ -1,0 +1,2 @@
+# Keep archive bytes stable for SHA256 provenance on Linux and Windows.
+* text eol=lf

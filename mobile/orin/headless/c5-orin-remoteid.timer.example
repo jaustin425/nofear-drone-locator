@@ -1,0 +1,11 @@
+[Unit]
+Description=Start C5 Orin Remote ID when the wired uplink is ready
+
+[Timer]
+OnBootSec=12s
+OnCalendar=*-*-* *:*:00,15,30,45
+AccuracySec=1s
+Unit=c5-orin-remoteid.service
+
+[Install]
+WantedBy=timers.target

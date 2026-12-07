@@ -1,0 +1,29 @@
+[Unit]
+Description=C5 Orin Wi-Fi Remote ID receiver
+Wants=NetworkManager.service
+After=NetworkManager.service alpr-hotspot.timer systemd-tmpfiles-setup.service
+
+[Service]
+Type=exec
+DynamicUser=yes
+User=c5-remoteid
+WorkingDirectory=/usr/local/lib/c5-orin-remoteid
+ExecCondition=+/usr/bin/python3 -I -B /usr/local/lib/c5-orin-remoteid/radio_service.py ready
+ExecStartPre=+/usr/bin/python3 -I -B /usr/local/lib/c5-orin-remoteid/radio_service.py claim
+LoadCredential=awareness.json:/etc/c5-orin-remoteid/awareness.json
+ExecStart=/usr/bin/python3 -I -B /usr/local/lib/c5-orin-remoteid/radio_service.py run
+ExecStopPost=+/usr/bin/python3 -I -B /usr/local/lib/c5-orin-remoteid/radio_service.py release
+CapabilityBoundingSet=CAP_NET_ADMIN CAP_NET_RAW
+AmbientCapabilities=CAP_NET_ADMIN CAP_NET_RAW
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK AF_PACKET
+UMask=0077
+Nice=10
+CPUWeight=20
+TimeoutStartSec=65s
+TimeoutStopSec=45s
+KillMode=mixed
